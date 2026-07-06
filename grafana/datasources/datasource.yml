@@ -1,0 +1,18 @@
+# =============================================================================
+# Grafana Datasource Provisioning — auto-configure Prometheus
+# Grafana загружает этот файл при старте, создавая datasource без ручного ввода.
+# =============================================================================
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    uid: prometheus
+    jsonData:
+      timeInterval: 15s
+      queryTimeout: 30s
+      httpMethod: POST

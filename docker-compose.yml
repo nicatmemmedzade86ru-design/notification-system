@@ -1,0 +1,353 @@
+# =============================================================================
+# Распределенная система уведомлений — Инфраструктура
+# PostgreSQL 16 + Redis 7 + Kafka 3.9 (KRaft) — отказоустойчивая конфигурация
+# =============================================================================
+
+version: "3.9"
+
+networks:
+  notification-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.22.0.0/24
+
+volumes:
+  postgres_data:
+    driver: local
+  postgres_wal:
+    driver: local
+  redis_data:
+    driver: local
+  kafka_data_0:
+    driver: local
+  kafka_data_1:
+    driver: local
+  kafka_data_2:
+    driver: local
+  prometheus_data:
+    driver: local
+  grafana_data:
+    driver: local
+
+# =============================================
+# PostgreSQL 16 — Master-нода
+# =============================================
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: notification-pg
+    restart: unless-stopped
+    networks:
+      - notification-net
+    ports:
+      - "5432:5432"
+    volumes:
+      # Инициализация: DDL-скрипты выполняются автоматически в /docker-entrypoint-initdb.d
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+      # Персистентные данные
+      - postgres_data:/var/lib/postgresql/data
+      # WAL на отдельном volume (оптимизация I/O)
+      - postgres_wal:/var/lib/postgresql/pg_wal
+    environment:
+      POSTGRES_DB: notification_db
+      POSTGRES_USER: ${PG_USER:-notifier}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?PG_PASSWORD is required}
+      # Настройки оптимизации под highload
+      POSTGRES_CONFIG_FILE: /etc/postgresql/postgresql.conf
+    env_file:
+      - .env
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-notifier} -d notification_db -q"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
+        reservations:
+          cpus: "1"
+          memory: 1G
+
+  # =============================================
+  # Redis 7 — Rate Limiting + Template Cache
+  # =============================================
+  redis:
+    image: redis:7-alpine
+    container_name: notification-redis
+    restart: unless-stopped
+    networks:
+      - notification-net
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    command:
+      - redis-server
+      - /usr/local/etc/redis/redis.conf
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
+        reservations:
+          cpus: "0.5"
+          memory: 256M
+
+  # =============================================
+  # Kafka Cluster (KRaft mode — без Zookeeper)
+  # 3 брокера для отказоустойчивости
+  # =============================================
+  kafka-0:
+    image: confluentinc/cp-kafka:7.9.0
+    container_name: notification-kafka-0
+    restart: unless-stopped
+    networks:
+      - notification-net
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka_data_0:/var/lib/kafka/data
+    environment:
+      # Cluster config
+      CLUSTER_ID: "Nt9XKk-YQl-dLZ7Kl2Z0dQ"
+      KAFKA_NODE_ID: 0
+      KAFKA_PROCESS_ROLES: controller,broker
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "0@kafka-0:9093,1@kafka-1:9093,2@kafka-2:9093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      # Listener config
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,INTERNAL://0.0.0.0:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,INTERNAL://kafka-0:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+
+      # Data durability
+      KAFKA_offsets_topic_replication_factor: 3
+      KAFKA_transaction_state_log_replication_factor: 3
+      KAFKA_transaction_state_log_min_isr: 2
+      KAFKA_default_replication_factor: 3
+      KAFKA_min_insync_replicas: 2
+      KAFKA_num_partitions: 6
+
+      # Performance
+      KAFKA_LOG_RETENTION_HOURS: 72
+      KAFKA_LOG_SEGMENT_BYTES: 1073741824
+      KAFKA_LOG_RETENTION_BYTES: -1
+      KAFKA_MESSAGE_MAX_BYTES: 1048576
+
+      # Memory
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx1g"
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 1G
+
+  kafka-1:
+    image: confluentinc/cp-kafka:7.9.0
+    container_name: notification-kafka-1
+    restart: unless-stopped
+    networks:
+      - notification-net
+    ports:
+      - "9095:9095"
+    volumes:
+      - kafka_data_1:/var/lib/kafka/data
+    environment:
+      CLUSTER_ID: "Nt9XKk-YQl-dLZ7Kl2Z0dQ"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: controller,broker
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "0@kafka-0:9093,1@kafka-1:9093,2@kafka-2:9093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9095,CONTROLLER://0.0.0.0:9096,INTERNAL://0.0.0.0:9097
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9095,INTERNAL://kafka-1:9097
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_offsets_topic_replication_factor: 3
+      KAFKA_transaction_state_log_replication_factor: 3
+      KAFKA_transaction_state_log_min_isr: 2
+      KAFKA_default_replication_factor: 3
+      KAFKA_min_insync_replicas: 2
+      KAFKA_num_partitions: 6
+      KAFKA_LOG_RETENTION_HOURS: 72
+      KAFKA_LOG_SEGMENT_BYTES: 1073741824
+      KAFKA_MESSAGE_MAX_BYTES: 1048576
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx1g"
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9095"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 1G
+
+  kafka-2:
+    image: confluentinc/cp-kafka:7.9.0
+    container_name: notification-kafka-2
+    restart: unless-stopped
+    networks:
+      - notification-net
+    ports:
+      - "9098:9098"
+    volumes:
+      - kafka_data_2:/var/lib/kafka/data
+    environment:
+      CLUSTER_ID: "Nt9XKk-YQl-dLZ7Kl2Z0dQ"
+      KAFKA_NODE_ID: 2
+      KAFKA_PROCESS_ROLES: controller,broker
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "0@kafka-0:9093,1@kafka-1:9093,2@kafka-2:9093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9098,CONTROLLER://0.0.0.0:9099,INTERNAL://0.0.0.0:9100
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9098,INTERNAL://kafka-2:9100
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_offsets_topic_replication_factor: 3
+      KAFKA_transaction_state_log_replication_factor: 3
+      KAFKA_transaction_state_log_min_isr: 2
+      KAFKA_default_replication_factor: 3
+      KAFKA_min_insync_replicas: 2
+      KAFKA_num_partitions: 6
+      KAFKA_LOG_RETENTION_HOURS: 72
+      KAFKA_LOG_SEGMENT_BYTES: 1073741824
+      KAFKA_MESSAGE_MAX_BYTES: 1048576
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx1g"
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9098"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 1G
+
+  # =============================================
+  # Kafka Init — создание топиков после старта кластера
+  # =============================================
+  kafka-init:
+    image: confluentinc/cp-kafka:7.9.0
+    container_name: notification-kafka-init
+    restart: "no"
+    networks:
+      - notification-net
+    depends_on:
+      kafka-0:
+        condition: service_healthy
+      kafka-1:
+        condition: service_healthy
+      kafka-2:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command: |
+      kafka-topics --bootstrap-server kafka-0:9094 --create --if-not-exists \
+        --topic notification.send \
+        --partitions 6 \
+        --replication-factor 3 \
+        --config min.insync.replicas=2 \
+        --config cleanup.policy=delete \
+        --config retention.ms=259200000 \
+        --config max.message.bytes=1048576 && \
+      kafka-topics --bootstrap-server kafka-0:9094 --create --if-not-exists \
+        --topic notification.dlq \
+        --partitions 3 \
+        --replication-factor 3 \
+        --config cleanup.policy=compact \
+        --config max.message.bytes=1048576 && \
+      kafka-topics --bootstrap-server kafka-0:9094 --create --if-not-exists \
+        --topic notification.status \
+        --partitions 3 \
+        --replication-factor 3 \
+        --config cleanup.policy=compact,delete && \
+      echo "=== Topics created ==="
+
+  # =============================================
+  # Prometheus — сбор метрик с /actuator/prometheus
+  # =============================================
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: notification-prometheus
+    restart: unless-stopped
+    networks:
+      - notification-net
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.console.libraries=/etc/prometheus/console_libraries
+      - --web.console.templates=/etc/prometheus/consoles
+      - --web.enable-lifecycle
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # =============================================
+  # Grafana — визуализация метрик из Prometheus
+  # =============================================
+  grafana:
+    image: grafana/grafana:11.5.2
+    container_name: notification-grafana
+    restart: unless-stopped
+    networks:
+      - notification-net
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:?GRAFANA_PASSWORD is required}
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s

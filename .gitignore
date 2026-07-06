@@ -1,0 +1,25 @@
+# Security
+.env
+*.pem
+*.key
+secrets/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.project
+.classpath
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build
+build/
+target/
+*.jar
+*.war
+
+# Docker
+docker-compose.override.yml

@@ -1,0 +1,204 @@
+spring:
+  application:
+    name: notification-system
+
+  # =============================================
+  # Datasource
+  # =============================================
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:notification_db}
+    username: ${PG_USER:notifier}
+    password: ${PG_PASSWORD:CHANGE_ME}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 50
+      minimum-idle: 10
+      idle-timeout: 300000
+      max-lifetime: 600000
+      connection-timeout: 3000
+      pool-name: NotificationPool
+      leak-detection-threshold: 60000
+
+  # =============================================
+  # Flyway
+  # =============================================
+  flyway:
+    enabled: true
+    schemas: notification_service
+    create-schemas: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+  # =============================================
+  # JPA / Hibernate
+  # =============================================
+  jpa:
+    hibernate:
+      ddl-auto: validate  # Flyway управляет схемой — только validate!
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: true
+        jdbc:
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
+        generate_statistics: false
+
+  # =============================================
+  # Jackson
+  # =============================================
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+      fail-on-empty-beans: false
+    deserialization:
+      fail-on-unknown-properties: false
+    default-property-inclusion: non_null
+    date-format: yyyy-MM-dd'T'HH:mm:ss'Z'
+    time-zone: UTC
+
+  # =============================================
+  # Redis
+  # =============================================
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:CHANGE_ME}
+      timeout: 2000
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 4
+
+# =============================================
+# Kafka
+# =============================================
+kafka:
+  bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  consumer:
+    group-id: notification-consumer-group
+    auto-offset-reset: earliest
+    max-poll-records: 100
+    fetch-min-bytes: 1024
+    fetch-max-wait: 500
+  producer:
+    acks: all
+    retries: 3
+    compression-type: snappy
+    batch-size: 16384
+    linger-ms: 5
+
+# =============================================
+# Server
+# =============================================
+server:
+  port: 8080
+  tomcat:
+    threads:
+      max: 200
+      min-spare: 20
+    max-connections: 1000
+    accept-count: 100
+
+# =============================================
+# Actuator (Health, Metrics)
+# =============================================
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: when-authorized
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+
+# =============================================
+# OpenAPI
+# =============================================
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+
+# =============================================
+# Spring Mail (Email delivery)
+# =============================================
+spring:
+  mail:
+    host: ${MAIL_HOST:smtp.example.com}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    protocol: smtp
+    properties:
+      mail:
+        smtp:
+          auth: true
+          starttls:
+            enable: true
+            required: true
+          connectiontimeout: 5000
+          timeout: 5000
+          writetimeout: 5000
+
+# =============================================
+# Notification delivery configuration
+# =============================================
+notification:
+  email:
+    api-url: ${NOTIFICATION_EMAIL_API_URL:https://api.email-service.local/v1/send}
+    api-key: ${NOTIFICATION_EMAIL_API_KEY:}
+    from: ${NOTIFICATION_EMAIL_FROM:noreply@notifications.local}
+  telegram:
+    api-url: ${NOTIFICATION_TELEGRAM_API_URL:https://api.telegram.org}
+    bot-token: ${NOTIFICATION_TELEGRAM_BOT_TOKEN:}
+  sms:
+    api-url: ${NOTIFICATION_SMS_API_URL:https://api.sms-gateway.local/v1/send}
+    sender-name: ${NOTIFICATION_SMS_SENDER:NotificationSystem}
+    api-key: ${NOTIFICATION_SMS_API_KEY:}
+
+# =============================================
+# Resilience4j
+# =============================================
+resilience4j:
+  retry:
+    configs:
+      default:
+        max-attempts: 3
+        wait-duration: 2s
+        retry-exceptions:
+          - java.io.IOException
+          - java.net.SocketTimeoutException
+          - org.springframework.web.client.ResourceAccessException
+        ignore-exceptions:
+          - com.notification.system.service.delivery.DeliveryException
+    instances:
+      notification-delivery:
+        base-config: default
+  circuitbreaker:
+    configs:
+      default:
+        failure-rate-threshold: 50
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 3
+        record-exceptions:
+          - java.io.IOException
+          - java.net.SocketTimeoutException
+          - org.springframework.web.client.ResourceAccessException
+        ignore-exceptions:
+          - com.notification.system.service.delivery.DeliveryException
+    instances:
+      notification-delivery:
+        base-config: default

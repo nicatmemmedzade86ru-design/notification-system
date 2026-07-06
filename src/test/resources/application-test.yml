@@ -1,0 +1,56 @@
+spring:
+  kafka:
+    consumer:
+      auto-offset-reset: earliest
+      group-id: test-group
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+  flyway:
+    enabled: false
+  mail:
+    host: localhost
+    port: 3025
+    username:
+    password:
+
+kafka:
+  bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  consumer:
+    group-id: test-group
+    auto-offset-reset: earliest
+    max-poll-records: 10
+    fetch-min-bytes: 1
+    fetch-max-wait: 100
+  producer:
+    acks: 1
+    retries: 0
+    compression-type: none
+    batch-size: 1
+    linger-ms: 0
+
+notification:
+  email:
+    api-url: http://localhost:1080/send
+    api-key: test-api-key
+    from: test@notifications.local
+  telegram:
+    api-url: http://localhost:1080
+    bot-token: test:token
+  sms:
+    api-url: http://localhost:1080/send
+    sender-name: TestSystem
+    api-key: test-sms-key
+
+resilience4j:
+  retry:
+    instances:
+      notification-delivery:
+        max-attempts: 3
+        wait-duration: 100ms
+  circuitbreaker:
+    instances:
+      notification-delivery:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        wait-duration-in-open-state: 5s
